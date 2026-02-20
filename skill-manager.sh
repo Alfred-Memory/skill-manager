@@ -17,6 +17,7 @@ NC='\033[0m'
 # Config
 SKILLS_DIR="${SKILLS_DIR:-skills}"
 CONFIG_FILE="${CONFIG_FILE:-.openclaw/config.yaml}"
+DISABLED_MARKER=".disabled"
 
 # Show help
 show_help() {
@@ -26,6 +27,8 @@ Skill Manager - Manage OpenClaw Skills
 USAGE:
     skill-manager list              List all available skills
     skill-manager check <skill>     Check if skill is enabled
+    skill-manager enable <skill>    Enable a skill
+    skill-manager disable <skill>   Disable a skill
     skill-manager access            Show which skills this agent can access
     skill-manager create <name>     Create a new skill scaffold
     skill-manager info <skill>      Show detailed info about a skill
@@ -34,6 +37,8 @@ USAGE:
 EXAMPLES:
     skill-manager list
     skill-manager check github
+    skill-manager enable github
+    skill-manager disable weather
     skill-manager access
     skill-manager create my-skill "My skill description"
 HELP
@@ -50,6 +55,9 @@ list_skills() {
     fi
     
     local count=0
+    local enabled_count=0
+    local disabled_count=0
+    
     for skill_dir in "$SKILLS_DIR"/*/; do
         if [ -d "$skill_dir" ]; then
             local skill_name=$(basename "$skill_dir")
@@ -61,9 +69,11 @@ list_skills() {
                 
                 # Check if enabled
                 if is_skill_enabled "$skill_name"; then
-                    echo -e "${GREEN}✓${NC} $skill_name"
+                    echo -e "${GREEN}✓${NC} $skill_name ${GREEN}(enabled)${NC}"
+                    ((enabled_count++))
                 else
-                    echo -e "${YELLOW}○${NC} $skill_name"
+                    echo -e "${YELLOW}○${NC} $skill_name ${YELLOW}(disabled)${NC}"
+                    ((disabled_count++))
                 fi
                 
                 echo "   $description"
@@ -73,21 +83,99 @@ list_skills() {
         fi
     done
     
-    echo -e "${CYAN}Total: $count skills${NC}"
+    echo -e "${CYAN}Total: $count skills (${GREEN}$enabled_count enabled${NC}, ${YELLOW}$disabled_count disabled${NC})${NC}"
 }
 
 # Check if a skill is enabled
 is_skill_enabled() {
     local skill_name=$1
+    local skill_dir="$SKILLS_DIR/$skill_name"
     
-    # Check if it's in the allowlist
-    # This is a simplified check - in reality, OpenClaw checks its config
-    # For now, we assume skills in skills/ are available
-    if [ -d "$SKILLS_DIR/$skill_name" ] && [ -f "$SKILLS_DIR/$skill_name/SKILL.md" ]; then
-        return 0
-    else
+    # Check if directory and SKILL.md exist
+    if [ ! -d "$skill_dir" ] || [ ! -f "$skill_dir/SKILL.md" ]; then
         return 1
     fi
+    
+    # Check if disabled marker exists
+    if [ -f "$skill_dir/$DISABLED_MARKER" ]; then
+        return 1
+    fi
+    
+    return 0
+}
+
+# Enable a skill
+enable_skill() {
+    local skill_name=$1
+    
+    if [ -z "$skill_name" ]; then
+        echo -e "${RED}❌ Error: No skill name provided${NC}"
+        echo "Usage: skill-manager enable <skill-name>"
+        exit 1
+    fi
+    
+    local skill_dir="$SKILLS_DIR/$skill_name"
+    local marker_file="$skill_dir/$DISABLED_MARKER"
+    
+    # Check if skill exists
+    if [ ! -d "$skill_dir" ]; then
+        echo -e "${RED}❌ Skill not found: $skill_name${NC}"
+        exit 1
+    fi
+    
+    if [ ! -f "$skill_dir/SKILL.md" ]; then
+        echo -e "${RED}❌ Invalid skill: SKILL.md missing${NC}"
+        exit 1
+    fi
+    
+    # Check if already enabled
+    if is_skill_enabled "$skill_name"; then
+        echo -e "${GREEN}✓ Skill '$skill_name' is already enabled${NC}"
+        return 0
+    fi
+    
+    # Remove disabled marker
+    if [ -f "$marker_file" ]; then
+        rm "$marker_file"
+        echo -e "${GREEN}✅ Skill '$skill_name' has been enabled${NC}"
+    else
+        echo -e "${GREEN}✓ Skill '$skill_name' is enabled${NC}"
+    fi
+}
+
+# Disable a skill
+disable_skill() {
+    local skill_name=$1
+    
+    if [ -z "$skill_name" ]; then
+        echo -e "${RED}❌ Error: No skill name provided${NC}"
+        echo "Usage: skill-manager disable <skill-name>"
+        exit 1
+    fi
+    
+    local skill_dir="$SKILLS_DIR/$skill_name"
+    local marker_file="$skill_dir/$DISABLED_MARKER"
+    
+    # Check if skill exists
+    if [ ! -d "$skill_dir" ]; then
+        echo -e "${RED}❌ Skill not found: $skill_name${NC}"
+        exit 1
+    fi
+    
+    if [ ! -f "$skill_dir/SKILL.md" ]; then
+        echo -e "${RED}❌ Invalid skill: SKILL.md missing${NC}"
+        exit 1
+    fi
+    
+    # Check if already disabled
+    if ! is_skill_enabled "$skill_name"; then
+        echo -e "${YELLOW}⚠ Skill '$skill_name' is already disabled${NC}"
+        return 0
+    fi
+    
+    # Create disabled marker
+    touch "$marker_file"
+    echo -e "${YELLOW}⏸️  Skill '$skill_name' has been disabled${NC}"
 }
 
 # Check specific skill
@@ -152,12 +240,15 @@ check_skill() {
     fi
     
     # Check if enabled
+    echo ""
     if is_skill_enabled "$skill_name"; then
-        echo ""
         echo -e "${GREEN}✅ Skill is ENABLED${NC}"
+        echo "   Use 'skill-manager disable $skill_name' to disable"
     else
-        echo ""
-        echo -e "${YELLOW}⚠ Skill exists but may not be enabled${NC}"
+        echo -e "${YELLOW}⏸️  Skill is DISABLED${NC}"
+        if [ -f "$skill_dir/$DISABLED_MARKER" ]; then
+            echo "   Use 'skill-manager enable $skill_name' to enable"
+        fi
     fi
 }
 
@@ -182,12 +273,12 @@ show_access() {
             local skill_name=$(basename "$skill_dir")
             
             if [ -f "$skill_dir/SKILL.md" ]; then
-                # Try to read the skill - if we can, we have access
-                if cat "$skill_dir/SKILL.md" > /dev/null 2>&1; then
+                # Check if enabled
+                if is_skill_enabled "$skill_name"; then
                     echo -e "  ${GREEN}✓${NC} $skill_name"
                     ((accessible++))
                 else
-                    echo -e "  ${RED}✗${NC} $skill_name (permission denied)"
+                    echo -e "  ${YELLOW}○${NC} $skill_name (disabled)"
                 fi
             fi
         fi
@@ -218,6 +309,12 @@ main() {
     case "$command" in
         list|ls)
             list_skills
+            ;;
+        enable|on)
+            enable_skill "$2"
+            ;;
+        disable|off)
+            disable_skill "$2"
             ;;
         check|status)
             check_skill "$2"
